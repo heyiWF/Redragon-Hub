@@ -149,58 +149,6 @@
 
   const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
 
-  async function queryDevice() {
-    await cmd5([0x81, 0, 0, 0, 0]);
-    const r = await hidRecv(dev.cmd, 0x05);
-    return r;
-  }
-
-  // ---------------------------------------------------------------------------
-  // Device info (WebHID only exposes product name, VID/PID and collection/report layout)
-  // ---------------------------------------------------------------------------
-  const REPORT_LABELS = {
-    'Feature:5': '命令通道 0x05',
-    'Feature:6': '数据块通道 0x06',
-    'Feature:8': '逐键颜色 0x08',
-    'Input:3': '状态输入 0x03',
-  };
-  // Fallbacks for environments whose HIDReportInfo has no usable items[] (the real report sizes
-  // are read from the descriptors at runtime when available).
-  const REPORT_BYTES_FALLBACK = { 'Feature:5': 6, 'Feature:6': 1032, 'Feature:8': 382, 'Input:3': 4 };
-
-  function reportBytes(report, key) {
-    let bits = 0, known = false;
-    const items = report && Array.isArray(report.items) ? report.items : [];
-    for (const it of items) {
-      const size = it.reportSize | 0, count = it.reportCount | 0;
-      if (size > 0 && count > 0) { bits += size * count; known = true; }
-    }
-    const id = report && report.reportId ? 1 : 0;
-    if (known) return Math.ceil(bits / 8) + id;
-    return REPORT_BYTES_FALLBACK[key] || null;
-  }
-
-  function collectChannels(devices) {
-    const seen = {};
-    const out = [];
-    const add = (kind, report) => {
-      const id = report && report.reportId ? (report.reportId & 0xff) : 0;
-      const key = kind + ':' + id;
-      if (seen[key]) return;
-      seen[key] = true;
-      const label = REPORT_LABELS[key] || (kind + ' 0x' + id.toString(16).padStart(2, '0'));
-      out.push({ key, kind, reportId: id, label, bytes: reportBytes(report, key) });
-    };
-    for (const d of devices) {
-      for (const c of (d.collections || [])) {
-        for (const r of (c.inputReports || [])) add('Input', r);
-        for (const r of (c.outputReports || [])) add('Output', r);
-        for (const r of (c.featureReports || [])) add('Feature', r);
-      }
-    }
-    return out;
-  }
-
   function devicesList() {
     // We only keep the devices we were granted; WebHID exposes all top-level collections this way.
     if (typeof navigator === 'undefined' || !navigator.hid || !navigator.hid.getDevices) return Promise.resolve([]);
@@ -237,13 +185,6 @@
       throw new Error('需要同时授权两个接口（报告 0x05 与 0x06）。请再点一次「连接键盘」，在弹窗中选择其它 "Gaming Keyboard" 条目（可按住 Ctrl 多选全部）。');
     }
     dev.connected = true;
-    state.deviceInfo = {
-      name: dev.cmd.productName || dev.data.productName || 'Gaming Keyboard',
-      vid: VID, pid: PID,
-    };
-    state.channels = collectChannels(ours);
-    state.deviceStatus = null;
-    state.queryMs = null;
   }
 
   // ---------------------------------------------------------------------------
@@ -301,10 +242,6 @@
     macroSel: 0,
     lastKeyClick: null,
     previewFrames: 0,
-    deviceInfo: null,               // { name, vid, pid }
-    channels: [],                   // granted HID report channels (from device.collections)
-    deviceStatus: null,             // 0x81 status query response (array of bytes, incl. report id)
-    queryMs: null,                  // round-trip time of the status query
   };
 
   function usageName(rec) {
@@ -579,14 +516,6 @@
     const b8 = await readB8();
     const d4 = await readD4();
     state.b6 = b6; state.b8 = b8; state.d4 = d4;
-    // Status query (0x81) — also gives a round-trip time for the command channel.
-    const now = () => (typeof performance !== 'undefined' ? performance.now() : Date.now());
-    try {
-      const t0 = now();
-      const st = await queryDevice();
-      state.queryMs = now() - t0;
-      state.deviceStatus = st ? Array.from(st) : null;
-    } catch (e) { state.deviceStatus = null; state.queryMs = null; }
     clearDirty();
     renderAll();
     try { await readMacrosFromDevice(); } catch (e) { /* optional */ }
@@ -871,7 +800,6 @@
       perkeySet(k, state.perkeyColor);
       savePerkey();
       renderKeyboard();
-      renderInfo();
       schedulePerkeySend();
       return;
     }
@@ -896,7 +824,6 @@
       }
     });
     if (!state.preview) clearPreviewFills();
-    renderInfo();
   }
 
   // ---------------------------------------------------------------------------
@@ -958,7 +885,6 @@
     el('led-note').textContent = (m.light === 0)
       ? (s.mode === 21 ? '自定义模式：灯光由「自定义模式 · 逐键颜色」逐键控制。' : '该模式无亮度/速度/颜色参数。')
       : '';
-    renderInfo();
   }
 
   function renderProfileButtons() {
@@ -1021,7 +947,7 @@
     const cur = state.macros[state.macroSel];
     if (el('macro-name')) el('macro-name').value = cur.name || '';
     const ol = el('macro-actions');
-    if (!ol) { renderInfo(); return; }
+    if (!ol) return;
     ol.innerHTML = '';
     if (!cur.actions.length) {
       const li = document.createElement('li');
@@ -1047,7 +973,6 @@
         ol.appendChild(li);
       });
     }
-    renderInfo();
   }
 
   function moveMacroAction(idx, dir) {
@@ -1109,47 +1034,6 @@
   }
 
   // ---------------------------------------------------------------------------
-  // Device info panel
-  // ---------------------------------------------------------------------------
-  function renderInfo() {
-    const set = (id, v) => { const e = el(id); if (e) e.textContent = v; };
-    const info = state.deviceInfo;
-    set('info-name', info ? info.name : '—');
-    set('info-id', info
-      ? info.vid.toString(16).toUpperCase().padStart(4, '0') + ':' + info.pid.toString(16).toUpperCase().padStart(4, '0')
-      : '—');
-    set('info-rtt', state.queryMs != null
-      ? (state.queryMs < 10 ? state.queryMs.toFixed(1) : String(Math.round(state.queryMs))) + ' ms'
-      : '—');
-    set('info-status', state.deviceStatus && state.deviceStatus.length
-      ? state.deviceStatus.map((b) => b.toString(16).padStart(2, '0')).join(' ')
-      : '—');
-    set('info-channels', state.channels && state.channels.length
-      ? state.channels.map((c) => c.label + (c.bytes ? '（' + c.bytes + ' 字节）' : '')).join(' · ')
-      : '—');
-    const s = state.b6 && state.b8 ? getLedSettings() : null;
-    if (s) {
-      const md = MODE_BY_ID[s.mode];
-      set('info-mode', s.mode + ' · ' + (md ? md.name : '?'));
-      const hex = '#' + s.color.map((v) => v.toString(16).toUpperCase().padStart(2, '0')).join('');
-      set('info-led', '亮度 ' + s.brightness + ' · 速度 ' + s.speed + ' · 混色 ' + (s.mix ? '开' : '关') + ' · 颜色 ' + hex);
-    } else {
-      set('info-mode', '—'); set('info-led', '—');
-    }
-    set('info-keys', state.d4
-      ? D.keys.filter((k) => isKeyModified(k.n)).length + ' / ' + D.keys.length
-      : '—');
-    set('info-macros', state.macros.filter((m) => m.actions.length > 0).length + ' / ' + MACRO_SLOTS);
-    let lit = 0;
-    for (let i = 0; i < PERKEY_LEDS; i++) {
-      if (state.perkey[i * 3] || state.perkey[i * 3 + 1] || state.perkey[i * 3 + 2]) lit++;
-    }
-    set('info-perkey', lit + ' / ' + PERKEY_LEDS + ' 灯位已设色（本机缓存）');
-    set('info-cap', D.keys.length + ' 键 · ' + D.modes.length + ' 种灯效 · 每模式 ' + B8_GROUPS + ' 组颜色 · '
-      + MACRO_SLOTS + ' 宏槽 × ' + MACRO_SLOT_SIZE + ' 字节 · ' + PERKEY_LEDS + ' 灯位');
-  }
-
-  // ---------------------------------------------------------------------------
   // Render all
   // ---------------------------------------------------------------------------
   function renderAll() {
@@ -1157,7 +1041,6 @@
     renderKeyboard();
     renderProfileButtons();
     renderMacro();
-    renderInfo();
     updateUiEnabled();
   }
 
@@ -1348,15 +1231,15 @@
     el('led-bright').addEventListener('input', (e) => {
       const v = parseInt(e.target.value, 10);
       el('led-bright-val').textContent = String(v);
-      setGroupField('brightness', v); renderInfo(); scheduleLedApply();
+      setGroupField('brightness', v); scheduleLedApply();
     });
     el('led-speed').addEventListener('input', (e) => {
       const v = parseInt(e.target.value, 10);
       el('led-speed-val').textContent = String(v);
-      setGroupField('speed', v); renderInfo(); scheduleLedApply();
+      setGroupField('speed', v); scheduleLedApply();
     });
     el('led-mix').addEventListener('change', (e) => {
-      setGroupField('mix', e.target.checked); renderInfo(); scheduleLedApply();
+      setGroupField('mix', e.target.checked); scheduleLedApply();
     });
     const applyColorFromInputs = () => {
       const r = clampByte(el('led-r').value), g = clampByte(el('led-g').value), b = clampByte(el('led-b').value);
@@ -1409,14 +1292,12 @@
     if (el('btn-perkey-fill')) el('btn-perkey-fill').addEventListener('click', () => {
       for (let i = 0; i < PERKEY_LEDS; i++) { state.perkey[i * 3] = state.perkeyColor[0]; state.perkey[i * 3 + 1] = state.perkeyColor[1]; state.perkey[i * 3 + 2] = state.perkeyColor[2]; }
       savePerkey();
-      renderInfo();
       schedulePerkeySend();
       setPerkeyNote('已填充全部 126 个灯位');
     });
     if (el('btn-perkey-clear')) el('btn-perkey-clear').addEventListener('click', () => {
       state.perkey.fill(0);
       savePerkey();
-      renderInfo();
       schedulePerkeySend();
       setPerkeyNote('已清空逐键颜色');
     });

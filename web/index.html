@@ -84,29 +84,6 @@
   </section>
 </main>
 
-<section class="panel info-panel">
-  <div class="panel-head">
-    <h2>设备信息</h2>
-    <span class="hint">连接后自动读取。浏览器 WebHID 只能获取设备名、VID:PID、接口通道和厂商命令返回的数据；电量、回报率、固件版本见下方说明。</span>
-  </div>
-  <div class="info-grid">
-    <div class="info-item"><span class="k">设备名称</span><span class="v" id="info-name">—</span></div>
-    <div class="info-item"><span class="k">VID : PID</span><span class="v mono" id="info-id">—</span></div>
-    <div class="info-item"><span class="k">查询往返</span><span class="v" id="info-rtt">—</span></div>
-    <div class="info-item"><span class="k">当前灯效</span><span class="v" id="info-mode">—</span></div>
-    <div class="info-item"><span class="k">灯光参数</span><span class="v" id="info-led">—</span></div>
-    <div class="info-item"><span class="k">已修改按键</span><span class="v" id="info-keys">—</span></div>
-    <div class="info-item"><span class="k">宏槽</span><span class="v" id="info-macros">—</span></div>
-    <div class="info-item"><span class="k">逐键颜色</span><span class="v" id="info-perkey">—</span></div>
-    <div class="info-item"><span class="k">键盘能力</span><span class="v" id="info-cap">—</span></div>
-    <div class="info-item"><span class="k">状态查询</span><span class="v mono" id="info-status">—</span></div>
-    <div class="info-item wide"><span class="k">HID 接口</span><span class="v" id="info-channels">—</span></div>
-    <div class="info-item na"><span class="k">电量</span><span class="v" id="info-battery">不可用：有线键盘无电池，浏览器也没有 HID 电量接口</span></div>
-    <div class="info-item na"><span class="k">回报率</span><span class="v" id="info-rate">不可用：WebHID 不暴露 USB 端点的轮询间隔</span></div>
-    <div class="info-item na"><span class="k">固件版本</span><span class="v" id="info-fw">不可用：WebHID 不暴露 USB 设备版本号（bcdDevice）</span></div>
-  </div>
-</section>
-
 <section class="panel macro-panel">
   <div class="panel-head">
     <h2>宏编辑器</h2>

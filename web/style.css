@@ -102,16 +102,7 @@ body {
 .cg-swatch.active { border-color: #fff; box-shadow: 0 0 0 2px var(--accent); }
 .note { color: var(--muted); font-size: 12px; margin: 8px 0 0; min-height: 18px; }
 
-.macro-panel, .perkey-panel, .profile-panel, .info-panel { margin: 16px 20px 0; }
-.info-grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 8px 12px; }
-.info-item {
-  display: flex; align-items: baseline; gap: 10px; min-width: 0;
-  padding: 6px 10px; background: var(--panel-2); border: 1px solid var(--line); border-radius: 6px;
-}
-.info-item .k { color: var(--muted); font-size: 12px; flex: none; width: 72px; }
-.info-item .v { font-size: 13px; min-width: 0; word-break: break-word; }
-.info-item.wide { grid-column: 1 / -1; }
-.info-item.na .v { color: var(--muted); font-size: 12px; }
+.macro-panel, .perkey-panel, .profile-panel { margin: 16px 20px 0; }
 .macro-grid { display: grid; grid-template-columns: 260px minmax(0, 1fr); gap: 14px; }
 @media (max-width: 900px) { .macro-grid { grid-template-columns: 1fr; } }
 .macro-slots { display: grid; grid-template-columns: repeat(4, minmax(0, 1fr)); gap: 6px; align-content: start; }

@@ -32,7 +32,7 @@
     state.b8.set(mask, off + 3);
   }
   const H = window.__mockHid = {
-    state, log: [], pending: null, reply05: [0x05, 0x01, 0x02, 0, 0, 0],
+    state, log: [], pending: null,
     macroBlocks: {}, rawWrites: {}, perkeyReports: [],
   };
 
@@ -47,15 +47,11 @@
     async sendFeatureReport(id, data) {
       H.log.push('cmd:' + Array.from(data).map((b) => b.toString(16).padStart(2, '0')).join(' '));
       const u = Array.from(data);
-      if (u[0] === 0x81) { H.reply05 = [0x05, 0x01, 0x02, 0, 0, 0]; H.pending = null; }
-      else if (u[0] === 0x83) H.pending = 'b6';
+      if (u[0] === 0x83) H.pending = 'b6';
       else if (u[0] === 0x88) H.pending = 'b8';
       else if (u[0] === 0x84) H.pending = 'd4';
       else if (u[0] === 0x85) H.pending = 'macro:' + (u[1] & 0xff).toString(16); // macro block read (inferred)
       else H.pending = null;
-    },
-    async receiveFeatureReport(id) {
-      return dv(H.reply05);
     },
   };
   const dataDev = {
@@ -136,11 +132,6 @@
     <div id="unsupported" class="banner hidden"></div>
     <svg id="keyboard" viewBox="0 0 687 227"></svg>
     <input type="checkbox" id="preview-on" checked>
-    <div id="info-name"></div><div id="info-id"></div><div id="info-rtt"></div>
-    <div id="info-mode"></div><div id="info-led"></div><div id="info-keys"></div>
-    <div id="info-macros"></div><div id="info-perkey"></div><div id="info-cap"></div>
-    <div id="info-status"></div><div id="info-channels"></div>
-    <div id="info-battery"></div><div id="info-rate"></div><div id="info-fw"></div>
     <select id="led-mode"></select>
     <div id="row-bright"><input type="range" id="led-bright" min="1" max="4"><span id="led-bright-val"></span></div>
     <div id="row-speed"><input type="range" id="led-speed" min="1" max="4"><span id="led-speed-val"></span></div>
@@ -206,21 +197,6 @@ window.addEventListener('unhandledrejection', (e) => { const o=document.getEleme
   ok($('row-speed').classList.contains('hidden'), 'speed row hidden for mode 1 (speed flag 0)');
   ok($('btn-apply').disabled === false, 'apply enabled after read');
 
-  // device info panel
-  ok($('info-name').textContent === 'Gaming Keyboard (mock)', 'info: device name');
-  ok($('info-id').textContent === '258A:0049', 'info: VID:PID');
-  const chTxt = $('info-channels').textContent;
-  ok(chTxt.includes('命令通道 0x05（6 字节）') && chTxt.includes('数据块通道 0x06（1032 字节）')
-    && chTxt.includes('逐键颜色 0x08（382 字节）') && chTxt.includes('状态输入 0x03（4 字节）'), 'info: HID channels with report sizes (' + chTxt + ')');
-  ok($('info-status').textContent === '05 01 02 00 00 00', 'info: status query response (' + $('info-status').textContent + ')');
-  ok(/^\d+(\.\d+)? ms$/.test($('info-rtt').textContent), 'info: query round-trip time (' + $('info-rtt').textContent + ')');
-  ok($('info-mode').textContent === '1 · 常亮模式', 'info: current effect (' + $('info-mode').textContent + ')');
-  ok($('info-led').textContent.includes('亮度 1') && $('info-led').textContent.includes('#213456'), 'info: led params (' + $('info-led').textContent + ')');
-  ok($('info-keys').textContent === '0 / 104', 'info: modified keys 0 (' + $('info-keys').textContent + ')');
-  ok($('info-macros').textContent === '0 / 32', 'info: macro slots 0 (' + $('info-macros').textContent + ')');
-  ok($('info-perkey').textContent.startsWith('0 / 126'), 'info: per-key leds 0 (' + $('info-perkey').textContent + ')');
-  ok($('info-cap').textContent.includes('104 键') && $('info-cap').textContent.includes('32 宏槽'), 'info: capability summary (' + $('info-cap').textContent + ')');
-
   // change mode to 2 -> auto apply: read b6, write b8, write b6
   H.log.length = 0;
   const sel = $('led-mode'); sel.value = '2'; sel.dispatchEvent(new Event('change'));
@@ -258,7 +234,6 @@ window.addEventListener('unhandledrejection', (e) => { const o=document.getEleme
   await sleep(400);
   ok(H.state.b8[row2] === 16 && H.state.b8[row2 + 1] === 32 && H.state.b8[row2 + 2] === 48, 'RGB number inputs write to b8');
   ok($('led-color-hex').textContent === '#102030', 'hex label updated from RGB inputs');
-  ok($('info-led').textContent.includes('#102030') && $('info-led').textContent.includes('亮度 3'), 'info: led params refresh on edit (' + $('info-led').textContent + ')');
 
   // ---- effect preview painted on the keyboard layout ----
   const gFirst = $('keyboard').querySelector('g[data-key="1"] rect');
@@ -291,7 +266,6 @@ window.addEventListener('unhandledrejection', (e) => { const o=document.getEleme
   $('kd-select').value = '4'; $('kd-ok').click();
   ok($('key-dialog').classList.contains('hidden'), 'dialog closes after ok');
   ok(g.querySelector('rect').classList.contains('modified'), 'key marked modified');
-  ok($('info-keys').textContent === '1 / 104', 'info: modified keys 1 (' + $('info-keys').textContent + ')');
   ok($('dirty-tag').classList.contains('hidden') === false, 'dirty tag visible');
 
   // apply -> full sequence
@@ -344,7 +318,6 @@ window.addEventListener('unhandledrejection', (e) => { const o=document.getEleme
   ok($('macro-actions').querySelectorAll('li').length === 3, 'macro has 3 actions');
   ok($('macro-actions').textContent.includes('按键按下 A') && $('macro-actions').textContent.includes('按键弹起 A'), 'macro lists down/up A');
   ok($('macro-actions').textContent.includes('延时 250 ms'), 'macro lists delay 250 ms');
-  ok($('info-macros').textContent === '1 / 32', 'info: macro slots 1 (' + $('info-macros').textContent + ')');
 
   H.log.length = 0;
   $('btn-macro-write').click();
@@ -396,19 +369,16 @@ window.addEventListener('unhandledrejection', (e) => { const o=document.getEleme
   const pr = H.perkeyReports[H.perkeyReports.length - 1];
   ok(pr.length === 381 && pr[0] === 0x0a && pr[1] === 0x7a && pr[2] === 0x01, 'per-key report header 0a 7a 01, len 381');
   ok(pr[3 + k1.d * 3] === 0x00 && pr[3 + k1.d * 3 + 1] === 0xff && pr[3 + k1.d * 3 + 2] === 0x00, 'key LED colour written at d*3');
-  ok($('info-perkey').textContent.startsWith('1 / 126'), 'info: per-key leds 1 (' + $('info-perkey').textContent + ')');
   $('btn-perkey-fill').click();
   await sleep(450);
   const prf = H.perkeyReports[H.perkeyReports.length - 1];
   let allGreen = true;
   for (let i = 0; i < 126; i++) if (prf[3 + i * 3] !== 0 || prf[3 + i * 3 + 1] !== 255 || prf[3 + i * 3 + 2] !== 0) allGreen = false;
   ok(allGreen, 'fill sets all 126 LEDs');
-  ok($('info-perkey').textContent.startsWith('126 / 126'), 'info: per-key leds 126 (' + $('info-perkey').textContent + ')');
   $('btn-perkey-clear').click();
   await sleep(450);
   const prc = H.perkeyReports[H.perkeyReports.length - 1];
   ok(prc.slice(3).every((v) => v === 0), 'clear zeroes all 126 LEDs');
-  ok($('info-perkey').textContent.startsWith('0 / 126'), 'info: per-key leds 0 after clear (' + $('info-perkey').textContent + ')');
   H.log.length = 0; H.perkeyReports.length = 0;
   $('btn-perkey-send').click();
   await sleep(1000);
