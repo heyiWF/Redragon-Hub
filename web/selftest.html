@@ -1,0 +1,446 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<title>KS104 selftest</title>
+</head>
+<body>
+<pre id="out">running…</pre>
+<div id="real-host" hidden></div>
+<script src="data.js"></script>
+<script>
+// ---- Mock WebHID layer emulating the protocol verified against the real device ----
+(function () {
+  const D = window.KS104_DATA;
+  const b64 = (s) => Uint8Array.from(atob(s), (c) => c.charCodeAt(0));
+  const state = { b6: new Uint8Array(1032), b8: new Uint8Array(1032), d4: new Uint8Array(b64(D.defaultD4)) };
+  // seed b6
+  state.b6[0x0e] = 0x5a; state.b6[0x0f] = 0xa5;
+  state.b6.set([0x03, 0x03, 0x03, 0x00, 0x00, 0x01, 0x20, 0x02, 0, 0, 0, 0, 0x01, 0x00, 0x04, 0x02, 0, 0, 0, 0, 0xff, 0xff], 0x10);
+  state.b6.set([0x00, 0x41, 0x00, 0x11], 0x26);
+  for (let m = 3; m <= 20; m++) { state.b6[0x26 + 2 * (m - 1)] = 0x07; state.b6[0x26 + 2 * (m - 1) + 1] = 0x44; }
+  state.b6[0x4e] = 0x5a; state.b6[0x4f] = 0xa5;
+  for (let i = 0x52; i < 0x60; i += 2) { state.b6[i] = 0x07; state.b6[i + 1] = 0x44; }
+  state.b6.set([0x04, 0x04, 0x04, 0x04, 0x03, 0x04, 0x04, 0x04, 0x04, 0x04], 0x60);
+  state.b6[0x89] = 0x5a; state.b6[0x8a] = 0xa5;
+  state.b6.set([0x03, 0x03, 0x03, 0x00, 0x01], 0x8b);
+  // seed b8: group 1 = ff0000, groups 2..7 from the captured default colour list
+  const mask = [0x00, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0xff, 0x00, 0xff, 0x00, 0xff, 0x00, 0xff, 0xff, 0xff, 0xff, 0xff];
+  for (let m = 1; m <= 22; m++) {
+    const off = 0x1d + 21 * (m - 1);
+    if (m === 1) state.b8.set([0x21, 0x34, 0x56], off); else state.b8.set([0xff, 0x00, 0x00], off);
+    state.b8.set(mask, off + 3);
+  }
+  const H = window.__mockHid = {
+    state, log: [], pending: null, reply05: [0x05, 0x01, 0x02, 0, 0, 0],
+    macroBlocks: {}, rawWrites: {}, perkeyReports: [],
+  };
+
+  function dv(u8) { const a = Uint8Array.from(u8); return new DataView(a.buffer); }
+
+  const cmdDev = {
+    vendorId: 0x258a, productId: 0x0049, productName: 'Gaming Keyboard (mock)', opened: false,
+    collections: [{ usagePage: 0xff00, usage: 1, featureReports: [{ reportId: 5, items: [{ reportSize: 8, reportCount: 5 }] }] }],
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener() {}, removeEventListener() {},
+    async sendFeatureReport(id, data) {
+      H.log.push('cmd:' + Array.from(data).map((b) => b.toString(16).padStart(2, '0')).join(' '));
+      const u = Array.from(data);
+      if (u[0] === 0x81) { H.reply05 = [0x05, 0x01, 0x02, 0, 0, 0]; H.pending = null; }
+      else if (u[0] === 0x83) H.pending = 'b6';
+      else if (u[0] === 0x88) H.pending = 'b8';
+      else if (u[0] === 0x84) H.pending = 'd4';
+      else if (u[0] === 0x85) H.pending = 'macro:' + (u[1] & 0xff).toString(16); // macro block read (inferred)
+      else H.pending = null;
+    },
+    async receiveFeatureReport(id) {
+      return dv(H.reply05);
+    },
+  };
+  const dataDev = {
+    vendorId: 0x258a, productId: 0x0049, productName: 'Gaming Keyboard (mock)', opened: false,
+    collections: [{
+      usagePage: 0xff00, usage: 1,
+      inputReports: [{ reportId: 3, items: [{ reportSize: 8, reportCount: 3 }] }],
+      featureReports: [
+        { reportId: 6, items: [{ reportSize: 8, reportCount: 1031 }] },
+        { reportId: 8, items: [{ reportSize: 8, reportCount: 381 }] },
+      ],
+    }],
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener() {}, removeEventListener() {},
+    async sendFeatureReport(id, data) {
+      if (id === 0x08) { // per-key colour report: 08 0a 7a 01 + 126×RGB (payload excludes report id)
+        H.perkeyReports.push(Array.from(data));
+        H.log.push('perkey:set:len' + data.length);
+        return;
+      }
+      const u = Array.from(data);
+      const cmd = u[0], blk = u[1], flag = u[3];
+      H.log.push('write:' + cmd.toString(16) + ':' + blk.toString(16) + ':f' + flag.toString(16) + ':len' + u.length);
+      const out = new Uint8Array(1032); out[0] = 0x06; out.set(u.slice(0, 1031), 1);
+      if (blk === 0xb6) state.b6 = out; else if (blk === 0xb8) state.b8 = out; else if (blk === 0xd4) state.d4 = out;
+      if (blk === 0xbc || blk === 0xc0 || blk === 0xdc || blk === 0xe0 || blk === 0xe4 || blk === 0xe8) {
+        H.rawWrites[blk.toString(16)] = out;
+        if (blk >= 0xdc) H.macroBlocks[blk] = out;
+      }
+    },
+    async receiveFeatureReport(id) {
+      let src;
+      const out = new Uint8Array(1032);
+      if (H.pending === 'b6') { src = state.b6; out.set(src); out[0] = 0x06; out[1] = 0x83; out[2] = 0xb6; }
+      else if (H.pending === 'b8') { src = state.b8; out.set(src); out[0] = 0x06; out[1] = 0x88; out[2] = 0xb8; }
+      else if (H.pending === 'd4') { src = state.d4; out.set(src); out[0] = 0x06; out[1] = 0x84; out[2] = 0xd4; }
+      else if (H.pending && H.pending.startsWith('macro:')) {
+        const blk = parseInt(H.pending.slice(6), 16);
+        if (H.macroBlocks[blk]) out.set(H.macroBlocks[blk]);
+        out[0] = 0x06; out[1] = 0x85; out[2] = blk;
+      }
+      H.log.push('read:' + (H.pending || 'none'));
+      return dv(out);
+    },
+  };
+  const recvDev = {
+    vendorId: 0x25a7, productId: 0xfa70, productName: '2.4G Wireless Receiver (mock)', opened: false,
+    collections: [
+      { usagePage: 0xff01, usage: 0, inputReports: [{ reportId: 2 }] },
+      { usagePage: 0xff02, usage: 2, featureReports: [{ reportId: 6 }] },
+    ],
+    async open() { this.opened = true; },
+    async close() { this.opened = false; },
+    addEventListener() {}, removeEventListener() {},
+    async sendFeatureReport(id, data) { H.log.push('recv:set:' + Array.from(data).map((b) => b.toString(16).padStart(2, '0')).join(' ')); },
+    async receiveFeatureReport(id) { return dv([0x06, 0x00, 0x02, 0, 0, 0, 0xc9, 0x4f]); },
+  };
+  H.scenario = 'wired'; H.recvDev = recvDev;
+  H.b64 = b64;
+  const mockHid = {
+    async requestDevice() { return H.scenario === 'receiver' ? [recvDev] : [cmdDev, dataDev]; },
+    async getDevices() { return H.scenario === 'receiver' ? [recvDev] : [cmdDev, dataDev]; },
+    addEventListener() {}, removeEventListener() {},
+  };
+  Object.defineProperty(navigator, 'hid', { value: mockHid, configurable: true });
+})();
+</script>
+<script src="app.js"></script>
+<script>
+// ---- Build a minimal DOM matching index.html ids so app.js can run ----
+(function () {
+  try { localStorage.clear(); } catch (e) {}
+  document.body.insertAdjacentHTML('beforeend', `
+  <div id="real-host">
+    <span id="conn-status" class="status off">未连接</span>
+    <button id="btn-connect"></button><button id="btn-read" disabled></button>
+    <div id="unsupported" class="banner hidden"></div>
+    <svg id="keyboard" viewBox="0 0 687 227"></svg>
+    <input type="checkbox" id="preview-on" checked>
+    <div id="info-name"></div><div id="info-id"></div><div id="info-rtt"></div>
+    <div id="info-mode"></div><div id="info-led"></div><div id="info-keys"></div>
+    <div id="info-macros"></div><div id="info-perkey"></div><div id="info-cap"></div>
+    <div id="info-status"></div><div id="info-channels"></div>
+    <div id="info-battery"></div><div id="info-rate"></div><div id="info-fw"></div>
+    <select id="led-mode"></select>
+    <div id="row-bright"><input type="range" id="led-bright" min="1" max="4"><span id="led-bright-val"></span></div>
+    <div id="row-speed"><input type="range" id="led-speed" min="1" max="4"><span id="led-speed-val"></span></div>
+    <div id="row-mix"><input type="checkbox" id="led-mix"></div>
+    <div id="row-color"><input type="color" id="led-color"><span id="led-color-hex"></span></div>
+    <div id="row-rgb"><input type="number" id="led-r"><input type="number" id="led-g"><input type="number" id="led-b"></div>
+    <div id="row-groups"><div id="color-groups"></div></div>
+    <p id="led-note"></p>
+    <div id="macro-slots"></div>
+    <input type="text" id="macro-name">
+    <select id="ma-key"></select>
+    <input type="number" id="ma-delay" value="50">
+    <button id="btn-ma-down"></button><button id="btn-ma-up"></button><button id="btn-ma-delay"></button>
+    <ol id="macro-actions"></ol>
+    <button id="btn-macro-clear"></button><button id="btn-macro-read"></button><button id="btn-macro-write"></button>
+    <p id="macro-note"></p>
+    <input type="checkbox" id="perkey-on">
+    <input type="color" id="perkey-color" value="#ff0000">
+    <button id="btn-perkey-fill"></button><button id="btn-perkey-clear"></button><button id="btn-perkey-send"></button>
+    <p id="perkey-note"></p>
+    <div id="profiles"><button class="btn prof" data-prof="0"></button><button class="btn prof" data-prof="1"></button><button class="btn prof" data-prof="2"></button></div>
+    <span id="profile-hint"></span>
+    <input type="checkbox" id="auto-apply" checked>
+    <span id="dirty-tag" class="tag hidden"></span>
+    <button id="btn-export" disabled></button><button id="btn-import" disabled></button>
+    <input type="file" id="file-import" hidden>
+    <button id="btn-default" disabled></button><button id="btn-apply" disabled></button>
+    <div id="key-dialog" class="modal hidden"><h3 id="kd-title"></h3><b id="kd-cur"></b>
+      <select id="kd-select"></select><button id="kd-close"></button><button id="kd-reset"></button>
+      <button id="kd-cancel"></button><button id="kd-ok"></button></div>
+    <div id="toast" class="toast hidden"></div>
+  </div>`);
+})();
+</script>
+<script>
+window.addEventListener('error', (e) => { const o=document.getElementById('out'); if (o) o.textContent += ' WINDOW_ERROR: ' + e.message + ' @ ' + e.filename + ':' + e.lineno; });
+window.addEventListener('unhandledrejection', (e) => { const o=document.getElementById('out'); o.textContent += ' UNHANDLED_REJECTION: ' + (e.reason && e.reason.stack || e.reason); });
+(async function () {
+  const results = [];
+  try {
+  const D = window.KS104_DATA;
+  const ok = (cond, name) => results.push((cond ? 'PASS ' : 'FAIL ') + name);
+  const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
+  const $ = (id) => document.getElementById(id);
+  const H = window.__mockHid;
+  const sameTail = (blk, ref) => { for (let i = 8; i < 1032; i++) if (blk[i] !== ref[i]) return false; return true; };
+
+  await sleep(80);
+  // boot check
+  ok($('keyboard').querySelectorAll('g').length === 104, 'keyboard renders 104 keys');
+  ok($('led-mode').options.length === 22, 'mode select has 22 options');
+
+  // connect
+  $('btn-connect').click();
+  await sleep(700);
+  ok($('conn-status').textContent.includes('已连接'), 'connect status updated');
+  ok(H.log.some((l) => l === 'read:b6') && H.log.some((l) => l === 'read:b8') && H.log.some((l) => l === 'read:d4'), 'read all blocks after connect');
+  ok($('led-mode').value === '1', 'mode read from device = 1');
+  ok($('led-bright').value === '1', 'brightness = 1 (group 00 41)');
+  ok($('led-speed').value === '4', 'speed = 4 (group 00 41)');
+  ok($('led-color').value === '#213456', 'color read from b8 row1');
+  ok($('led-r').value === '33' && $('led-g').value === '52' && $('led-b').value === '86', 'RGB inputs populated');
+  ok($('row-speed').classList.contains('hidden'), 'speed row hidden for mode 1 (speed flag 0)');
+  ok($('btn-apply').disabled === false, 'apply enabled after read');
+
+  // device info panel
+  ok($('info-name').textContent === 'Gaming Keyboard (mock)', 'info: device name');
+  ok($('info-id').textContent === '258A:0049', 'info: VID:PID');
+  const chTxt = $('info-channels').textContent;
+  ok(chTxt.includes('命令通道 0x05（6 字节）') && chTxt.includes('数据块通道 0x06（1032 字节）')
+    && chTxt.includes('逐键颜色 0x08（382 字节）') && chTxt.includes('状态输入 0x03（4 字节）'), 'info: HID channels with report sizes (' + chTxt + ')');
+  ok($('info-status').textContent === '05 01 02 00 00 00', 'info: status query response (' + $('info-status').textContent + ')');
+  ok(/^\d+(\.\d+)? ms$/.test($('info-rtt').textContent), 'info: query round-trip time (' + $('info-rtt').textContent + ')');
+  ok($('info-mode').textContent === '1 · 常亮模式', 'info: current effect (' + $('info-mode').textContent + ')');
+  ok($('info-led').textContent.includes('亮度 1') && $('info-led').textContent.includes('#213456'), 'info: led params (' + $('info-led').textContent + ')');
+  ok($('info-keys').textContent === '0 / 104', 'info: modified keys 0 (' + $('info-keys').textContent + ')');
+  ok($('info-macros').textContent === '0 / 32', 'info: macro slots 0 (' + $('info-macros').textContent + ')');
+  ok($('info-perkey').textContent.startsWith('0 / 126'), 'info: per-key leds 0 (' + $('info-perkey').textContent + ')');
+  ok($('info-cap').textContent.includes('104 键') && $('info-cap').textContent.includes('32 宏槽'), 'info: capability summary (' + $('info-cap').textContent + ')');
+
+  // change mode to 2 -> auto apply: read b6, write b8, write b6
+  H.log.length = 0;
+  const sel = $('led-mode'); sel.value = '2'; sel.dispatchEvent(new Event('change'));
+  await sleep(400);
+  ok(H.state.b6[0x15] === 2, 'mode changed to 2 in b6');
+  ok(H.log.includes('read:b6') && H.log.some((l) => l.startsWith('write:8:b8')), 'auto apply wrote b8');
+  ok(H.log.some((l) => l.startsWith('write:3:b6')), 'auto apply wrote b6');
+  ok(!H.log.some((l) => l.startsWith('write:4:d4')), 'auto apply did not write d4');
+
+  // brightness for mode 2 -> 3
+  const br = $('led-bright'); br.value = '3'; br.dispatchEvent(new Event('input'));
+  await sleep(400);
+  ok(H.state.b6[0x28 + 1] === 0x13, 'mode2 group byte = 0x13 after brightness 3 (got 0x' + H.state.b6[0x29].toString(16) + ')');
+
+  // color change
+  const col = $('led-color'); col.value = '#ff8000'; col.dispatchEvent(new Event('input'));
+  await sleep(400);
+  const row2 = 0x1d + 21;
+  ok(H.state.b8[row2] === 0xff && H.state.b8[row2 + 1] === 0x80 && H.state.b8[row2 + 2] === 0x00, 'mode2 color written to b8 row2');
+
+  // ---- colour configuration groups (7 RGB triplets per mode in b8 row) ----
+  ok($('color-groups').children.length === 7, '7 colour group swatches rendered');
+  ok($('color-groups').children[0].classList.contains('active'), 'group 1 active by default');
+  $('color-groups').children[1].click();
+  ok($('led-color').value === '#0000ff', 'group 2 selects its colour #0000ff');
+  $('led-color').value = '#00ff80'; $('led-color').dispatchEvent(new Event('input'));
+  await sleep(400);
+  ok(H.state.b8[row2 + 3] === 0x00 && H.state.b8[row2 + 4] === 0xff && H.state.b8[row2 + 5] === 0x80, 'group 2 colour written at row+3');
+  ok(H.state.b8[row2] === 0xff && H.state.b8[row2 + 1] === 0x80 && H.state.b8[row2 + 2] === 0x00, 'group 1 colour untouched');
+  $('color-groups').children[0].click();
+  ok($('led-color').value === '#ff8000', 'switching back to group 1 shows its colour');
+  // RGB numeric inputs write into the selected group
+  $('led-r').value = '16'; $('led-g').value = '32'; $('led-b').value = '48';
+  $('led-r').dispatchEvent(new Event('change'));
+  await sleep(400);
+  ok(H.state.b8[row2] === 16 && H.state.b8[row2 + 1] === 32 && H.state.b8[row2 + 2] === 48, 'RGB number inputs write to b8');
+  ok($('led-color-hex').textContent === '#102030', 'hex label updated from RGB inputs');
+  ok($('info-led').textContent.includes('#102030') && $('info-led').textContent.includes('亮度 3'), 'info: led params refresh on edit (' + $('info-led').textContent + ')');
+
+  // ---- effect preview painted on the keyboard layout ----
+  const gFirst = $('keyboard').querySelector('g[data-key="1"] rect');
+  await sleep(250);
+  ok(/^rgb\(/.test(gFirst.style.fill), 'preview paints keys with rgb fill (got "' + gFirst.style.fill + '")');
+  sel.value = '22'; sel.dispatchEvent(new Event('change'));
+  await sleep(400);
+  ok(H.state.b6[0x15] === 0x00, 'mode 22 (off) writes hw value 0 to b6[0x15] (got 0x' + H.state.b6[0x15].toString(16) + ')');
+  const leftFilled = Array.from($('keyboard').querySelectorAll('rect.key')).filter((r) => r.style.fill !== '');
+  const K = window.__ks104;
+  ok(leftFilled.length === 0, 'mode 22 (off) clears preview fills (non-empty=' + leftFilled.length + ', mode=' + sel.value + ', getMode=' + K.getMode() + ', b6[0x15]=' + K.state.b6[0x15] + ', ctx.mode=' + K.previewContext(0).mode + ', frames=' + K.state.previewFrames + ', sample=' + (leftFilled[0] ? leftFilled[0].style.fill : '') + ')');
+  sel.value = '1'; sel.dispatchEvent(new Event('change'));
+  await sleep(350);
+  // mode 1 (常亮): brightness 1 (br 0.4375) × colour 213456 → rgb(14,23,38) on every key
+  const fills = Array.from($('keyboard').querySelectorAll('rect.key')).map((r) => r.style.fill);
+  ok(fills.every((f) => f.replace(/\s+/g, '') === 'rgb(14,23,38)'), 'preview repaints when back to mode 1 (got "' + gFirst.style.fill + '")');
+  ok(K.state.previewFrames > 3, 'preview timer ticks repeatedly (frames=' + K.state.previewFrames + ')');
+  $('preview-on').checked = false; $('preview-on').dispatchEvent(new Event('change'));
+  ok(gFirst.style.fill === '', 'preview checkbox off clears fills');
+  $('preview-on').checked = true; $('preview-on').dispatchEvent(new Event('change'));
+  await sleep(350);
+  ok(/^rgb\(/.test(gFirst.style.fill), 'preview checkbox on repaints (fill="' + gFirst.style.fill + '")');
+
+  // key dialog: click Esc (key 1)
+  const g = $('keyboard').querySelector('g[data-key="1"]');
+  g.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  ok(!$('key-dialog').classList.contains('hidden'), 'key dialog opens');
+  ok($('kd-select').value === '41', 'dialog preselects current usage 0x29');
+  ok($('kd-cur').textContent.includes('Esc'), 'dialog shows current function Esc');
+  $('kd-select').value = '4'; $('kd-ok').click();
+  ok($('key-dialog').classList.contains('hidden'), 'dialog closes after ok');
+  ok(g.querySelector('rect').classList.contains('modified'), 'key marked modified');
+  ok($('info-keys').textContent === '1 / 104', 'info: modified keys 1 (' + $('info-keys').textContent + ')');
+  ok($('dirty-tag').classList.contains('hidden') === false, 'dirty tag visible');
+
+  // apply -> full sequence
+  H.log.length = 0;
+  $('btn-apply').click();
+  await sleep(600);
+  const seq = H.log.slice();
+  ok(seq[0] === 'cmd:83 b6 00 00 00', 'apply step1 read b6 request: ' + seq[0]);
+  ok(seq[1] === 'read:b6', 'apply step2 get b6');
+  ok(seq[2].startsWith('write:8:b8'), 'apply step3 write b8');
+  ok(seq[3] === 'cmd:84 d4 00 00 00', 'apply step4 read d4 request');
+  ok(seq[4] === 'read:d4', 'apply step5 get d4');
+  ok(seq[5].startsWith('write:4:d4'), 'apply step6 write d4');
+  ok(seq[6].startsWith('write:3:b6'), 'apply step7 write b6');
+  ok(H.state.d4[8 + 147 * 4] === 0x00 && H.state.d4[8 + 147 * 4 + 3] === 0x04, 'Esc record written as 00 00 00 04');
+  ok($('dirty-tag').classList.contains('hidden'), 'dirty tag cleared after apply');
+
+  // reset key default via dialog
+  g.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  $('kd-reset').click();
+  ok(!g.querySelector('rect').classList.contains('modified'), 'reset restores default mark');
+  $('btn-apply').click();
+  await sleep(500);
+  ok(H.state.d4[8 + 147 * 4 + 3] === 0x29 && H.state.d4[8 + 147 * 4] === 0x00, 'default Esc restored on device');
+
+  // modifier key: K75 LShift -> A (usage 4) => type 0x00; then back to LShift (0xE1) => type 0x06
+  const g75 = $('keyboard').querySelector('g[data-key="75"]');
+  g75.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  $('kd-select').value = '4'; $('kd-ok').click();
+  $('btn-apply').click();
+  await sleep(500);
+  const r75 = 8 + 4 * 4;
+  ok(H.state.d4[r75] === 0x00 && H.state.d4[r75 + 3] === 0x04, 'LShift->A gives type 00 usage 04');
+  g75.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  $('kd-select').value = '225'; $('kd-ok').click(); // 0xE1
+  $('btn-apply').click();
+  await sleep(500);
+  ok(H.state.d4[r75] === 0x06 && H.state.d4[r75 + 3] === 0xE1, 'LShift restored gives type 06 usage e1');
+
+  // ---- macro editor ----
+  ok($('macro-slots').children.length === 32, '32 macro slots rendered');
+  $('macro-slots').children[0].click();
+  $('macro-name').value = '测试宏'; $('macro-name').dispatchEvent(new Event('input'));
+  ok($('macro-slots').children[0].textContent.includes('测试宏'), 'macro name shown on slot');
+  $('ma-key').value = '4'; $('ma-delay').value = '50';
+  $('btn-ma-down').click();
+  $('btn-ma-up').click();
+  $('ma-delay').value = '250';
+  $('btn-ma-delay').click();
+  ok($('macro-actions').querySelectorAll('li').length === 3, 'macro has 3 actions');
+  ok($('macro-actions').textContent.includes('按键按下 A') && $('macro-actions').textContent.includes('按键弹起 A'), 'macro lists down/up A');
+  ok($('macro-actions').textContent.includes('延时 250 ms'), 'macro lists delay 250 ms');
+  ok($('info-macros').textContent === '1 / 32', 'info: macro slots 1 (' + $('info-macros').textContent + ')');
+
+  H.log.length = 0;
+  $('btn-macro-write').click();
+  await sleep(800);
+  ok(['dc', 'e0', 'e4', 'e8'].every((b) => H.log.includes('write:5:' + b + ':f40:len1031')), 'macro write uses cmd 05 flag 40 blocks dc..e8');
+  const mb = H.macroBlocks[0xdc];
+  ok(mb && mb[8] === 0x00 && mb[9] === 0x01, 'macro slot header 00 01');
+  ok(mb && mb[10] === 0x32 && mb[11] === 0x04, 'down A 50ms encoded as 32 04');
+  ok(mb && mb[12] === 0xb2 && mb[13] === 0x04, 'up A 50ms encoded as b2 04');
+  ok(mb && mb[14] === 0xb2 && mb[15] === 0xf0 && mb[16] === 0x00 && mb[17] === 0x03 && mb[18] === 0x00 && mb[19] === 0x02, 'delay 250ms encoded as b2 f0 00 03 00 02');
+  ok(mb && mb[8 + 128] === 0x00 && mb[8 + 129] === 0x01 && mb[8 + 130] === 0x00, 'empty slot 2 keeps header only');
+  ok(H.macroBlocks[0xe0] && H.macroBlocks[0xe8] && H.macroBlocks[0xe8][8] === 0x00 && H.macroBlocks[0xe8][9] === 0x01, 'other blocks zeroed with empty headers');
+
+  // clear locally then read back from device (decode round trip)
+  $('btn-macro-clear').click();
+  ok($('macro-actions').querySelectorAll('li').length === 1 && $('macro-actions').textContent.includes('空宏'), 'macro cleared locally');
+  $('btn-macro-read').click();
+  await sleep(600);
+  ok($('macro-actions').querySelectorAll('li').length === 3, 'macro read back 3 actions');
+  ok($('macro-actions').textContent.includes('按键弹起 A') && $('macro-actions').textContent.includes('延时 250 ms'), 'macro read back decodes up and delay');
+
+  // assign macro 1 to key 2 via key dialog
+  const g2 = $('keyboard').querySelector('g[data-key="2"]');
+  const rec2 = Object.keys(D.rec2key).find((r) => D.rec2key[r] === 2);
+  const off2 = 8 + parseInt(rec2, 10) * 4;
+  g2.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  const ogm = Array.from($('kd-select').querySelectorAll('optgroup')).find((o) => o.label === '宏');
+  ok(!!ogm && ogm.children.length === 32, 'key dialog has macro optgroup with 32 slots');
+  ok(ogm && ogm.children[0].textContent.includes('测试宏'), 'macro option shows macro name');
+  $('kd-select').value = 'macro:0'; $('kd-ok').click();
+  ok(g2.querySelector('.ksub').textContent.includes('宏 1'), 'key shows macro function label');
+  $('btn-apply').click();
+  await sleep(600);
+  ok(H.state.d4[off2] === 0x05 && H.state.d4[off2 + 1] === 0x00 && H.state.d4[off2 + 2] === 0x00 && H.state.d4[off2 + 3] === 0x00, 'macro assignment written as 05 00 00 00');
+  g2.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  ok($('kd-select').value === 'macro:0', 'dialog preselects macro 1');
+  ok($('kd-cur').textContent.includes('宏 1') && $('kd-cur').textContent.includes('测试宏'), 'dialog shows macro as current function');
+  $('kd-cancel').click();
+
+  // ---- per-key colours (custom mode 21) ----
+  $('perkey-on').checked = true; $('perkey-on').dispatchEvent(new Event('change'));
+  $('perkey-color').value = '#00ff00'; $('perkey-color').dispatchEvent(new Event('input'));
+  H.perkeyReports.length = 0;
+  const k1 = D.keys.find((k) => k.n === 1);
+  g.dispatchEvent(new MouseEvent('click', { bubbles: true }));
+  ok($('key-dialog').classList.contains('hidden'), 'per-key edit click does not open key dialog');
+  await sleep(450);
+  ok(H.perkeyReports.length >= 1, 'per-key auto send after editing a key');
+  const pr = H.perkeyReports[H.perkeyReports.length - 1];
+  ok(pr.length === 381 && pr[0] === 0x0a && pr[1] === 0x7a && pr[2] === 0x01, 'per-key report header 0a 7a 01, len 381');
+  ok(pr[3 + k1.d * 3] === 0x00 && pr[3 + k1.d * 3 + 1] === 0xff && pr[3 + k1.d * 3 + 2] === 0x00, 'key LED colour written at d*3');
+  ok($('info-perkey').textContent.startsWith('1 / 126'), 'info: per-key leds 1 (' + $('info-perkey').textContent + ')');
+  $('btn-perkey-fill').click();
+  await sleep(450);
+  const prf = H.perkeyReports[H.perkeyReports.length - 1];
+  let allGreen = true;
+  for (let i = 0; i < 126; i++) if (prf[3 + i * 3] !== 0 || prf[3 + i * 3 + 1] !== 255 || prf[3 + i * 3 + 2] !== 0) allGreen = false;
+  ok(allGreen, 'fill sets all 126 LEDs');
+  ok($('info-perkey').textContent.startsWith('126 / 126'), 'info: per-key leds 126 (' + $('info-perkey').textContent + ')');
+  $('btn-perkey-clear').click();
+  await sleep(450);
+  const prc = H.perkeyReports[H.perkeyReports.length - 1];
+  ok(prc.slice(3).every((v) => v === 0), 'clear zeroes all 126 LEDs');
+  ok($('info-perkey').textContent.startsWith('0 / 126'), 'info: per-key leds 0 after clear (' + $('info-perkey').textContent + ')');
+  H.log.length = 0; H.perkeyReports.length = 0;
+  $('btn-perkey-send').click();
+  await sleep(1000);
+  ok(H.state.b6[0x15] === 0x15, 'custom mode (21) written to b6');
+  const pseq = H.log.filter((l) => l.startsWith('write:') || l.startsWith('perkey:') || l === 'read:b6');
+  ok(pseq.length === 5 && pseq[0] === 'read:b6' && pseq[1] === 'write:9:bc:f40:len1031' && pseq[2] === 'write:9:c0:f40:len1031'
+    && pseq[3] === 'write:3:b6:f0:len1031' && pseq[4] === 'perkey:set:len381', 'custom mode sequence: read b6, bc, c0, b6, 0x08 report (' + pseq.join(' | ') + ')');
+  ok(H.rawWrites.bc && sameTail(H.rawWrites.bc, H.b64(D.customBc)), 'bc helper block payload matches captured driver block');
+  ok(H.rawWrites.c0 && sameTail(H.rawWrites.c0, H.b64(D.customC0)), 'c0 helper block payload matches captured driver block');
+  ok(H.perkeyReports.length === 1, 'per-key report sent once after switching to custom mode');
+  $('perkey-on').checked = false; $('perkey-on').dispatchEvent(new Event('change'));
+
+  // profiles
+  document.querySelector('.prof[data-prof="1"]').click();
+  ok(document.querySelector('.prof[data-prof="1"]').classList.contains('active'), 'profile 2 button active');
+
+  // 2.4G receiver (25a7:fa70): must be recognised and explained, never treated as a wired keyboard
+  H.scenario = 'receiver';
+  $('btn-connect').click();
+  await sleep(300);
+  ok($('conn-status').textContent === '连接失败', 'receiver-only connect reports failure');
+  ok($('toast').textContent.includes('2.4G 接收器'), 'receiver-only connect shows 2.4G explanation');
+  ok(!H.log.some((l) => l.startsWith('recv:set:')), 'receiver vendor report is never written');
+  H.scenario = 'wired';
+  $('btn-connect').click();
+  await sleep(400);
+  ok($('conn-status').textContent.includes('已连接'), 'wired connect works again afterwards');
+
+  const out = $('out');
+  out.textContent = results.join('\n') + '\n' + (results.some((r) => r.startsWith('FAIL')) ? 'OVERALL FAIL' : 'OVERALL PASS');
+ } catch (err) { const o = document.getElementById('out'); o.textContent = ['RESULTS:', ''].concat(results).concat(['EXC: ' + ((err && err.stack) || err)]).join(String.fromCharCode(10)); }
+})();
+</script>
+</body>
+</html>

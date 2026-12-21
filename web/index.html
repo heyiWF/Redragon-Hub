@@ -1,0 +1,207 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Redragon KS104 配置工具</title>
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<header class="topbar">
+  <div class="brand">
+    <h1>Redragon KS104</h1>
+    <span class="sub">Web 配置工具 · WebHID</span>
+  </div>
+  <div class="conn">
+    <span id="conn-status" class="status off">未连接</span>
+    <button id="btn-connect" class="btn primary">连接键盘</button>
+    <button id="btn-read" class="btn" disabled>从设备读取</button>
+  </div>
+</header>
+
+<div id="unsupported" class="banner hidden">
+  当前浏览器不支持 WebHID。请使用支持 WebHID 的 Chrome / Edge（桌面版），并通过 <code>http://localhost</code> 或 HTTPS 打开本页面。
+</div>
+
+<main class="layout">
+  <section class="panel keyboard-panel">
+    <div class="panel-head">
+      <h2>键盘布局</h2>
+      <label class="chk"><input type="checkbox" id="preview-on" checked> 在布局上预览灯效</label>
+    </div>
+    <div id="keyboard-wrap" class="keyboard-wrap">
+      <svg id="keyboard" viewBox="0 0 687 227" xmlns="http://www.w3.org/2000/svg" aria-label="KS104 键盘布局"></svg>
+    </div>
+    <div class="legend">
+      <span class="lg"><i class="sw modified"></i>已修改的按键</span>
+      <span class="lg"><i class="sw disabled"></i>无功能</span>
+      <span class="hint">点击按键可修改其功能；开启「逐键编辑」时点击按键为该键设置颜色。</span>
+    </div>
+  </section>
+
+  <section class="panel led-panel">
+    <div class="panel-head">
+      <h2>灯光设置</h2>
+    </div>
+    <div class="row">
+      <label for="led-mode">灯效模式</label>
+      <select id="led-mode"></select>
+    </div>
+    <div class="row" id="row-bright">
+      <label for="led-bright">亮度</label>
+      <input type="range" id="led-bright" min="1" max="4" step="1">
+      <span id="led-bright-val" class="val">1</span>
+    </div>
+    <div class="row" id="row-speed">
+      <label for="led-speed">速度</label>
+      <input type="range" id="led-speed" min="1" max="4" step="1">
+      <span id="led-speed-val" class="val">1</span>
+    </div>
+    <div class="row" id="row-mix">
+      <label for="led-mix">混色</label>
+      <input type="checkbox" id="led-mix">
+    </div>
+    <div class="row" id="row-color">
+      <label for="led-color">颜色</label>
+      <div class="color-main">
+        <input type="color" id="led-color" value="#ff0000">
+        <span id="led-color-hex" class="val mono">#FF0000</span>
+      </div>
+    </div>
+    <div class="row rgb-row" id="row-rgb">
+      <label>RGB</label>
+      <div class="rgb-inputs">
+        <span class="rgb-item">R<input type="number" id="led-r" min="0" max="255" value="255"></span>
+        <span class="rgb-item">G<input type="number" id="led-g" min="0" max="255" value="0"></span>
+        <span class="rgb-item">B<input type="number" id="led-b" min="0" max="255" value="0"></span>
+      </div>
+    </div>
+    <div class="row" id="row-groups">
+      <label>颜色配置组</label>
+      <div class="color-groups" id="color-groups" role="group" aria-label="颜色配置组"></div>
+    </div>
+    <p class="note" id="led-note"></p>
+  </section>
+</main>
+
+<section class="panel info-panel">
+  <div class="panel-head">
+    <h2>设备信息</h2>
+    <span class="hint">连接后自动读取。浏览器 WebHID 只能获取设备名、VID:PID、接口通道和厂商命令返回的数据；电量、回报率、固件版本见下方说明。</span>
+  </div>
+  <div class="info-grid">
+    <div class="info-item"><span class="k">设备名称</span><span class="v" id="info-name">—</span></div>
+    <div class="info-item"><span class="k">VID : PID</span><span class="v mono" id="info-id">—</span></div>
+    <div class="info-item"><span class="k">查询往返</span><span class="v" id="info-rtt">—</span></div>
+    <div class="info-item"><span class="k">当前灯效</span><span class="v" id="info-mode">—</span></div>
+    <div class="info-item"><span class="k">灯光参数</span><span class="v" id="info-led">—</span></div>
+    <div class="info-item"><span class="k">已修改按键</span><span class="v" id="info-keys">—</span></div>
+    <div class="info-item"><span class="k">宏槽</span><span class="v" id="info-macros">—</span></div>
+    <div class="info-item"><span class="k">逐键颜色</span><span class="v" id="info-perkey">—</span></div>
+    <div class="info-item"><span class="k">键盘能力</span><span class="v" id="info-cap">—</span></div>
+    <div class="info-item"><span class="k">状态查询</span><span class="v mono" id="info-status">—</span></div>
+    <div class="info-item wide"><span class="k">HID 接口</span><span class="v" id="info-channels">—</span></div>
+    <div class="info-item na"><span class="k">电量</span><span class="v" id="info-battery">不可用：有线键盘无电池，浏览器也没有 HID 电量接口</span></div>
+    <div class="info-item na"><span class="k">回报率</span><span class="v" id="info-rate">不可用：WebHID 不暴露 USB 端点的轮询间隔</span></div>
+    <div class="info-item na"><span class="k">固件版本</span><span class="v" id="info-fw">不可用：WebHID 不暴露 USB 设备版本号（bcdDevice）</span></div>
+  </div>
+</section>
+
+<section class="panel macro-panel">
+  <div class="panel-head">
+    <h2>宏编辑器</h2>
+    <span class="hint">宏保存在键盘的 4 个宏数据块中（32 个槽位，每个最多 128 字节）。在「按键设置」里选择「宏 N」即可把宏分配给按键。</span>
+  </div>
+  <div class="macro-grid">
+    <div class="macro-slots" id="macro-slots" role="listbox" aria-label="宏列表"></div>
+    <div class="macro-editor">
+      <div class="row">
+        <label for="macro-name">宏名称</label>
+        <input id="macro-name" type="text" maxlength="24" placeholder="仅保存在本浏览器">
+      </div>
+      <div class="row macro-add">
+        <label>插入事件</label>
+        <select id="ma-key"></select>
+        <input type="number" id="ma-delay" min="0" max="60000" step="10" value="50" title="延时（毫秒）">
+        <button class="btn" id="btn-ma-down">按键按下</button>
+        <button class="btn" id="btn-ma-up">按键弹起</button>
+        <button class="btn" id="btn-ma-delay">延时</button>
+      </div>
+      <ol class="macro-actions" id="macro-actions"></ol>
+      <div class="row macro-actions-bar">
+        <button class="btn" id="btn-macro-clear">清空当前宏</button>
+        <span class="spacer"></span>
+        <button class="btn" id="btn-macro-read">从键盘读取宏</button>
+        <button class="btn primary" id="btn-macro-write">写入宏到键盘</button>
+      </div>
+      <p class="note" id="macro-note"></p>
+    </div>
+  </div>
+</section>
+
+<section class="panel perkey-panel">
+  <div class="panel-head">
+    <h2>自定义模式 · 逐键颜色</h2>
+    <span class="hint">模式「21 · 自定义」下灯光由 0x08 报告逐键控制；勾选「逐键编辑」后点击键盘布局上的按键即可上色。</span>
+  </div>
+  <div class="row perkey-row">
+    <label class="chk"><input type="checkbox" id="perkey-on"> 逐键编辑</label>
+    <input type="color" id="perkey-color" value="#ff0000">
+    <button class="btn" id="btn-perkey-fill">全部填充</button>
+    <button class="btn" id="btn-perkey-clear">清空</button>
+    <span class="spacer"></span>
+    <button class="btn primary" id="btn-perkey-send">发送逐键颜色</button>
+  </div>
+  <p class="note" id="perkey-note"></p>
+</section>
+
+<section class="panel profile-panel">
+  <div class="profile-row">
+    <div class="profiles" id="profiles">
+      <button class="btn prof" data-prof="0">配置文件 1</button>
+      <button class="btn prof" data-prof="1">配置文件 2</button>
+      <button class="btn prof" data-prof="2">配置文件 3</button>
+    </div>
+    <span class="hint" id="profile-hint">配置文件保存在浏览器本地（localStorage）。点击切换编辑哪一组数据，点「应用」写入键盘。</span>
+  </div>
+  <div class="actions">
+    <label class="chk"><input type="checkbox" id="auto-apply" checked> 灯光修改后自动应用到键盘</label>
+    <span class="spacer"></span>
+    <span id="dirty-tag" class="tag hidden">有未应用的更改</span>
+    <button id="btn-export" class="btn" disabled>导出配置</button>
+    <button id="btn-import" class="btn" disabled>导入配置</button>
+    <input type="file" id="file-import" accept=".json,application/json" hidden>
+    <button id="btn-default" class="btn" disabled>恢复默认</button>
+    <button id="btn-apply" class="btn primary" disabled>应用</button>
+  </div>
+</section>
+
+<div id="key-dialog" class="modal hidden" role="dialog" aria-modal="true">
+  <div class="modal-box">
+    <div class="modal-head">
+      <h3 id="kd-title">按键设置</h3>
+      <button class="btn icon" id="kd-close" aria-label="关闭">×</button>
+    </div>
+    <div class="modal-body">
+      <div class="kd-cur">当前功能：<b id="kd-cur">—</b></div>
+      <div class="row">
+        <label for="kd-select">分配新功能</label>
+        <select id="kd-select"></select>
+      </div>
+      <p class="note">修改后需点击页面底部的「应用」写入键盘。选择「宏 N」会先写入宏数据块。</p>
+    </div>
+    <div class="modal-foot">
+      <button class="btn" id="kd-reset">恢复该键默认</button>
+      <span class="spacer"></span>
+      <button class="btn" id="kd-cancel">取消</button>
+      <button class="btn primary" id="kd-ok">确定</button>
+    </div>
+  </div>
+</div>
+
+<div id="toast" class="toast hidden"></div>
+
+<script src="data.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
